@@ -1,481 +1,317 @@
+const sampleTeam = [
+    'Theo', 'Jasper', 'Lucas', 'Kaiden', 'Henry', 'Liam',
+    'George', 'Talon', 'Nathan', 'Jackson', 'Connor'
+].map((name, index) => ({ name, number: index + 1 }));
+
+const soundersTeam = [
+    { name: 'Frei', number: 24 },
+    { name: 'Roldan', number: 7 },
+    { name: 'Morris', number: 13 },
+    { name: 'Lodeiro', number: 10 },
+    { name: 'Ruidiaz', number: 9 },
+    { name: 'Nouhou', number: 5 },
+    { name: 'Arreaga', number: 3 },
+    { name: 'João Paulo', number: 6 },
+    { name: 'Atencio', number: 84 },
+    { name: 'C. Roldan', number: 16 },
+    { name: 'Rusnák', number: 11 }
+];
+
+function makePlayer(id, name, number, joinedAt = 0) {
+    return {
+        id, name, number,
+        currentStatus: 'Started Out',
+        totalTimeIn: 0,
+        totalTimeOut: 0,
+        lastSubbedInTime: 0,
+        lastSubbedOutTime: joinedAt
+    };
+}
+
+function formatTime(seconds) {
+    return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+}
+
+// Only completed shifts are stored. Use the same totals for sorting, display and substitutions.
+function playerTimes(player, elapsed) {
+    const playing = player.currentStatus === 'playing';
+    const since = playing ? player.lastSubbedInTime : player.lastSubbedOutTime;
+    const current = Math.max(0, elapsed - since);
+    return {
+        playing, since, current,
+        totalIn: player.totalTimeIn + (playing ? current : 0),
+        totalOut: player.totalTimeOut + (playing ? 0 : current)
+    };
+}
+
 class GameState {
-    constructor() {
-        this.players = [];
-        this.gameHalf = 0;
-        this.elapsedTime = 0;
-        this.isRunning = false;
+    constructor(team = sampleTeam) {
+        this.players = team.map(({ id, name, number }, i) => makePlayer(id ?? i + 1, name, number));
         this.startTime = null;
         this.pauseTime = null;
-        this.savedPlayers = JSON.parse(localStorage.getItem('savedPlayers')) || null;
-        if (!localStorage.getItem('players')) {
-            this.players = this.getDefaultPlayers();
-            this.saveState();
+    }
+
+    get isRunning() {
+        return this.startTime !== null && this.pauseTime === null;
+    }
+
+    elapsedMs(now = Date.now()) {
+        if (this.startTime === null) return 0;
+        return Math.max(0, (this.pauseTime ?? now) - this.startTime);
+    }
+
+    get elapsedSeconds() {
+        return Math.floor(this.elapsedMs() / 1000);
+    }
+
+    toggleClock() {
+        const now = Date.now();
+        if (this.isRunning) {
+            this.pauseTime = now;
         } else {
-            this.loadState();
+            // Shift the start by the entire break, even when the display still reads 0:00.
+            this.startTime = now - this.elapsedMs(now);
+            this.pauseTime = null;
         }
     }
 
-    loadState() {
-        try {
-            const players = JSON.parse(localStorage.getItem('players'));
-            const gameHalf = JSON.parse(localStorage.getItem('gameHalf'));
-            const elapsedTime = JSON.parse(localStorage.getItem('elapsedTime'));
-            const isRunning = JSON.parse(localStorage.getItem('isRunning'));
+    addPlayer(name) {
+        const id = Math.max(0, ...this.players.map(player => player.id)) + 1;
+        this.players.push(makePlayer(id, name, id, this.elapsedSeconds));
+    }
 
-            this.players = players || this.getDefaultPlayers();
-            this.gameHalf = gameHalf || 0;
-            this.elapsedTime = elapsedTime || 0;
-            this.isRunning = isRunning || false;
-            
-            this.startTime = localStorage.getItem('startTime') ? parseInt(localStorage.getItem('startTime'), 10) : null;
-            this.pauseTime = localStorage.getItem('pauseTime') ? parseInt(localStorage.getItem('pauseTime'), 10) : null;
+    substitute(player) {
+        const elapsed = this.elapsedSeconds;
+        const { playing, totalIn, totalOut } = playerTimes(player, elapsed);
+        player.totalTimeIn = totalIn;
+        player.totalTimeOut = totalOut;
+        player.currentStatus = playing ? 'bench' : 'playing';
+        if (playing) player.lastSubbedOutTime = elapsed;
+        else player.lastSubbedInTime = elapsed;
+    }
+}
 
-        } catch (error) {
-            this.resetStateToTimersOnly();
+function restorePlayers(players) {
+    if (!Array.isArray(players)) throw new Error('Invalid roster');
+    const ids = new Set();
+    return players.map(player => {
+        if (typeof player?.name !== 'string') throw new Error('Invalid player');
+        // Older versions sometimes assigned the same ID to two different players.
+        let id = player.id;
+        if (!Number.isSafeInteger(id) || id < 1 || ids.has(id)) {
+            id = 1;
+            while (ids.has(id)) id++;
         }
-    }
-
-    saveState() {
-        try {
-            localStorage.setItem('players', JSON.stringify(this.players));
-            localStorage.setItem('gameHalf', JSON.stringify(this.gameHalf));
-            localStorage.setItem('elapsedTime', JSON.stringify(this.elapsedTime));
-            localStorage.setItem('isRunning', JSON.stringify(this.isRunning));
-            localStorage.setItem('startTime', this.startTime !== null ? this.startTime : null);
-            localStorage.setItem('pauseTime', this.pauseTime !== null ? this.pauseTime : null);
-
-        } catch (error) {
-            console.error('Error saving game state:', error);
+        ids.add(id);
+        const restored = makePlayer(id, player.name, player.number);
+        if (player.currentStatus === 'playing' || player.currentStatus === 'bench') {
+            restored.currentStatus = player.currentStatus;
         }
+        for (const key of ['totalTimeIn', 'totalTimeOut', 'lastSubbedInTime', 'lastSubbedOutTime']) {
+            if (Number.isSafeInteger(player[key]) && player[key] >= 0) restored[key] = player[key];
+        }
+        return restored;
+    });
+}
+
+function loadGame() {
+    const game = new GameState();
+    try {
+        const players = localStorage.getItem('players');
+        if (players === null) return game;
+        game.players = restorePlayers(JSON.parse(players));
+
+        const start = Number(localStorage.getItem('startTime'));
+        const pause = Number(localStorage.getItem('pauseTime'));
+        const elapsed = Number(localStorage.getItem('elapsedTime'));
+        if (Number.isSafeInteger(start) && start > 0 && start <= Date.now()) {
+            if (localStorage.getItem('isRunning') === 'true') {
+                game.startTime = start;
+                return game;
+            }
+            if (Number.isSafeInteger(pause) && pause >= start) {
+                game.startTime = start;
+                game.pauseTime = pause;
+                return game;
+            }
+        }
+        // A missing timestamp should never start a game at the Unix epoch.
+        if (Number.isSafeInteger(elapsed) && elapsed > 0) {
+            game.pauseTime = Date.now();
+            game.startTime = game.pauseTime - elapsed * 1000;
+        }
+    } catch {
+        document.querySelector('#storageMessage').textContent =
+            'Could not load the saved game. Using the sample team.';
     }
+    return game;
+}
 
-    getDefaultPlayers() {
-        return [
-            { name: "Theo", number: 1 },
-            { name: "Jasper", number: 2 },
-            { name: "Lucas", number: 3 },
-            { name: "Kaiden", number: 4 },
-            { name: "Henry", number: 5 },
-            { name: "Liam", number: 6 },
-            { name: "George", number: 7 },
-            { name: "Talon", number: 8 },
-            { name: "Nathan", number: 9 },
-            { name: "Jackson", number: 10 },
-            { name: "Connor", number: 11 }
-        ].map((player, index) => ({
-            id: index + 1,
-            ...player,
-            currentStatus: "Started Out",
-            subbedInTime: null,
-            subbedOutTime: null,
-            timeIn: 0,
-            timeOut: 0,
-            totalTimeIn: 0,
-            totalTimeOut: 0,
-            lastSubbedInTime: 0,
-            lastSubbedOutTime: 0
-        }));
+function saveGame(game) {
+    try {
+        localStorage.setItem('players', JSON.stringify(game.players));
+        localStorage.setItem('isRunning', game.isRunning);
+        localStorage.setItem('startTime', game.startTime);
+        localStorage.setItem('pauseTime', game.pauseTime);
+        localStorage.setItem('elapsedTime', game.elapsedSeconds);
+        document.querySelector('#storageMessage').textContent = '';
+    } catch {
+        document.querySelector('#storageMessage').textContent =
+            'Could not save this game. Keep this tab open to continue playing.';
     }
+}
 
-    resetStateToTimersOnly() {
-        this.gameHalf = 0;
-        this.elapsedTime = 0;
-        this.isRunning = false;
-        this.startTime = null;
-        this.pauseTime = null;
-
-        this.players.forEach(player => {
-            player.currentStatus = "Started Out";
-            player.subbedInTime = null;
-            player.subbedOutTime = null;
-            player.timeIn = 0;
-            player.timeOut = 0;
-            player.totalTimeIn = 0;
-            player.totalTimeOut = 0;
-            player.lastSubbedInTime = 0;
-            player.lastSubbedOutTime = 0;
-        });
-
-        this.saveState();
-    }
-
-    loadSampleTeam() {
-        this.players = this.getDefaultPlayers();
-        this.resetStateToTimersOnly();
-        this.saveState();
-    }
-
-    loadSoundersTeam() {
-        this.players = [
-            { name: "Frei", number: 24 },
-            { name: "Roldan", number: 7 },
-            { name: "Morris", number: 13 },
-            { name: "Lodeiro", number: 10 },
-            { name: "Ruidiaz", number: 9 },
-            { name: "Nouhou", number: 5 },
-            { name: "Arreaga", number: 3 },
-            { name: "João Paulo", number: 6 },
-            { name: "Atencio", number: 84 },
-            { name: "C. Roldan", number: 16 },
-            { name: "Rusnák", number: 11 }
-        ].map((player, index) => ({
-            id: index + 1,
-            ...player,
-            currentStatus: "Started Out",
-            subbedInTime: null,
-            subbedOutTime: null,
-            timeIn: 0,
-            timeOut: 0,
-            totalTimeIn: 0,
-            totalTimeOut: 0,
-            lastSubbedInTime: 0,
-            lastSubbedOutTime: this.elapsedTime
-        }));
-        this.resetStateToTimersOnly();
-        this.saveState();
-    }
-
-    deleteAllData() {
-        localStorage.clear();
-        this.players = this.getDefaultPlayers();
-        this.resetStateToTimersOnly();
+function deleteSavedGame() {
+    try {
+        // Other GitHub Pages apps share this origin.
+        for (const key of ['players', 'isRunning', 'startTime', 'pauseTime', 'elapsedTime',
+            'gameHalf', 'savedPlayers', 'savedTeam']) {
+            localStorage.removeItem(key);
+        }
+        document.querySelector('#storageMessage').textContent = '';
+    } catch {
+        document.querySelector('#storageMessage').textContent = 'Could not delete the saved game.';
     }
 }
 
 class GameUI {
-    constructor(gameState) {
-        this.gameState = gameState;
-        this.intervalId = null;
-        this.elements = {
-            playersList: document.getElementById("playersList"),
-            startStopBtn: document.getElementById("startStopBtn"),
-            resetGameBtn: document.getElementById("resetGameBtn"),
-            playerNameInput: document.getElementById("playerNameInput"),
-            addPlayerBtn: document.getElementById("addPlayerBtn"),
-            elapsedTime: document.getElementById("elapsedTime"),
-            resetSoundersBtn: document.getElementById("resetSoundersBtn"),
-            resetSampleTeamBtn: document.getElementById("resetSampleTeamBtn"),
-            deleteAllDataBtn: document.getElementById("deleteAllDataBtn")
-        };
+    constructor(game) {
+        this.game = game;
+        this.list = document.querySelector('#playerRows');
+        this.template = document.querySelector('#playerRow');
+        this.clock = document.querySelector('#startStopBtn');
+        this.nameInput = document.querySelector('#playerNameInput');
         this.bindEvents();
-        this.renderPlayers(); 
-
-        if (this.gameState.isRunning) {
-            this.elements.startStopBtn.innerHTML = "&#10074;&#10074;";
-            this.startTimers();
-        } else {
-            this.elements.startStopBtn.innerHTML = "&#9658;";
-            this.renderElapsedTime();
-            this.renderPlayers();
-        }
+        this.renderRoster();
     }
 
     bindEvents() {
-        this.elements.startStopBtn.addEventListener("click", () => this.startStopGame());
-        this.elements.resetGameBtn.addEventListener("click", () => this.resetGame());
-        this.elements.addPlayerBtn.addEventListener("click", () => this.addPlayer());
-
-        if (this.elements.resetSoundersBtn) {
-            this.elements.resetSoundersBtn.addEventListener("click", () => {
-                if (confirm("Reset to Sounders players, reset all timers to 0:00, and pause the game?")) {
-                    this.stopGame();
-                    this.gameState.loadSoundersTeam();
-                    this.renderPlayers();
-                    this.renderElapsedTime();
-                }
-            });
-        }
-
-        if (this.elements.resetSampleTeamBtn) {
-            this.elements.resetSampleTeamBtn.addEventListener("click", () => {
-                if (confirm("Reset to Sample Team players, reset all timers to 0:00, and pause the game?")) {
-                    this.stopGame();
-                    this.gameState.loadSampleTeam();
-                    this.renderPlayers();
-                    this.renderElapsedTime();
-                }
-            });
-        }
-
-        if (this.elements.deleteAllDataBtn) {
-            this.elements.deleteAllDataBtn.addEventListener("click", () => {
-                if (confirm("Delete all players, remove all saved data, reset timers to 0:00, and pause the game?")) {
-                    this.stopGame();
-                    this.gameState.deleteAllData();
-                    this.renderPlayers();
-                    this.renderElapsedTime();
-                }
-            });
-        }
-    }
-
-    editPlayerName(playerId) {
-        const player = this.gameState.players.find(p => p.id === playerId);
-        if (!player) return;
-        const newName = prompt("Enter a new name for the player (Leave blank to delete):", player.name);
-        
-        if (newName === null) return;
-        const trimmedName = newName.trim();
-        if (trimmedName === "") {
-            this.gameState.players = this.gameState.players.filter(p => p.id !== playerId);
-        } else {
-            player.name = trimmedName;
-        }
-        this.gameState.saveState();
-        this.renderPlayers();
-    }
-
-    formatTime(seconds) {
-        const minutes = Math.floor(seconds / 60);
-        const secs = seconds % 60;
-        return `${minutes}:${secs < 10 ? '0' : ''}${secs}`;
-    }
-
-    renderElapsedTime() {
-        if (!this.gameState.startTime) {
-            this.elements.elapsedTime.textContent = "0:00";
-            return;
-        }
-    
-        const now = Date.now();
-        if (this.gameState.isRunning) {
-            this.gameState.elapsedTime = Math.floor((now - this.gameState.startTime) / 1000);
-        }
-        const minutes = Math.floor(this.gameState.elapsedTime / 60);
-        const seconds = this.gameState.elapsedTime % 60;
-    
-        this.elements.elapsedTime.textContent = `${minutes}:${seconds < 10 ? '0' : ''}${seconds}`;
-    }
-
-    updatePlayerTimers() {
-        if (this.gameState.isRunning) {
-            const now = Date.now();
-            this.gameState.elapsedTime = Math.floor((now - this.gameState.startTime) / 1000);
-        }
-        this.renderPlayers();
-        this.gameState.saveState();
-    }
-    
-    startStopGame() {
-        const now = Date.now();
-    
-        if (this.intervalId === null) {
-            if (this.gameState.pauseTime && this.gameState.elapsedTime) {
-                this.gameState.startTime = now - (this.gameState.elapsedTime * 1000);
-                this.gameState.pauseTime = null;
-            } else if (!this.gameState.startTime) {
-                this.gameState.startTime = now;
-                this.gameState.elapsedTime = 0;
+        this.clock.addEventListener('click', () => {
+            this.game.toggleClock();
+            saveGame(this.game);
+            this.renderGame();
+        });
+        document.querySelector('#addPlayerForm').addEventListener('submit', event => {
+            event.preventDefault();
+            const name = this.nameInput.value.trim();
+            if (!name) {
+                alert('Please fill in the name.');
+                return;
             }
-    
-            this.startTimers();
-            this.elements.startStopBtn.innerHTML = "&#10074;&#10074;";
-            this.elements.startStopBtn.classList.remove("pause-button");
-            this.elements.startStopBtn.classList.add("play-button");
-            this.gameState.isRunning = true;
-    
-        } else {
-            clearInterval(this.intervalId);
-            this.intervalId = null;
-            this.gameState.elapsedTime = Math.floor((now - this.gameState.startTime) / 1000);
-    
-            this.elements.startStopBtn.innerHTML = "&#9658;";
-            this.elements.startStopBtn.classList.remove("play-button");
-            this.elements.startStopBtn.classList.add("pause-button");
-            this.gameState.isRunning = false;
-            this.gameState.pauseTime = now;
-        }
-    
-        this.gameState.saveState();
-        this.renderPlayers();
-    }
-    
-
-    stopGame() {
-        if (this.intervalId !== null) {
-            clearInterval(this.intervalId);
-            this.intervalId = null;
-        }
-        this.gameState.pauseTime = Date.now();
-        this.elements.startStopBtn.innerHTML = "&#9658;";
-        this.elements.startStopBtn.classList.remove("play-button");
-        this.elements.startStopBtn.classList.add("pause-button");
-        this.gameState.isRunning = false;
-        this.gameState.saveState();
-        this.renderPlayers();
-    }
-
-    startTimers() {
-        this.intervalId = setInterval(() => {
-            this.renderElapsedTime();
-            this.updatePlayerTimers();
-        }, 1000);
-    }
-
-    resetGame() {
-        if (confirm("Are you sure you want to reset the game? Clicking OK will reset all timers to 0:00.")) {
-            this.stopGame();
-            this.gameState.resetStateToTimersOnly();
-            this.renderElapsedTime();
-            this.renderPlayers();
-        }
-    }
-
-    addPlayer() {
-        const name = this.elements.playerNameInput.value.trim();
-        if (!name) {
-            alert("Please fill in the name.");
-            return;
-        }
-
-        this.gameState.players.push({
-            id: this.gameState.players.length + 1,
-            name,
-            number: this.gameState.players.length + 1,
-            currentStatus: "Started Out",
-            subbedInTime: null,
-            subbedOutTime: null,
-            timeIn: 0,
-            timeOut: 0,
-            totalTimeIn: 0,
-            totalTimeOut: 0,
-            lastSubbedInTime: 0,
-            lastSubbedOutTime: this.gameState.elapsedTime
+            this.game.addPlayer(name);
+            this.nameInput.value = '';
+            saveGame(this.game);
+            this.renderRoster();
         });
 
-        this.elements.playerNameInput.value = "";
-        this.gameState.saveState();
-        this.renderPlayers();
+        document.querySelector('#resetGameBtn').addEventListener('click', () =>
+            this.reset(this.game.players, 'Keep the team, reset all timers to 0:00 and pause the game?'));
+        document.querySelector('#resetSoundersBtn').addEventListener('click', () =>
+            this.reset(soundersTeam, 'Load the Sounders, reset all timers to 0:00 and pause the game?'));
+        document.querySelector('#resetSampleTeamBtn').addEventListener('click', () =>
+            this.reset(sampleTeam, 'Load the sample team, reset all timers to 0:00 and pause the game?'));
+        document.querySelector('#deleteAllDataBtn').addEventListener('click', () => {
+            if (!confirm('Delete all saved PlayerSub data and return to the sample team?')) return;
+            deleteSavedGame();
+            this.game = new GameState();
+            this.renderRoster();
+        });
     }
 
-    // Color references:
-    // Play button (original): #28a745 (green)
-    // Pause button (original): #f0ad4e (orange)
-    //
-    // According to instructions:
-    // Total In font color = orange (#f0ad4e)
-    // Total Out font color = green (#28a745)
-    //
-    // When player is IN:
-    //   Status and Timer = orange (#f0ad4e)
-    // When player is OUT:
-    //   Status and Timer = green (#28a745)
+    reset(team, message) {
+        if (!confirm(message)) return;
+        this.game = new GameState(team);
+        saveGame(this.game);
+        this.renderRoster();
+    }
 
-    renderPlayers() {
-        this.gameState.players.sort((a, b) => {
-            const aVal = a.totalTimeIn + (a.currentStatus === "playing" ? (this.gameState.elapsedTime - a.lastSubbedInTime) : 0);
-            const bVal = b.totalTimeIn + (b.currentStatus === "playing" ? (this.gameState.elapsedTime - b.lastSubbedInTime) : 0);
-            return aVal - bVal;
+    editPlayer(player) {
+        const name = prompt('Enter a new name for the player (leave blank to delete):', player.name);
+        if (name === null) return;
+        if (name.trim()) player.name = name.trim();
+        else this.game.players = this.game.players.filter(p => p !== player);
+        saveGame(this.game);
+        this.renderRoster();
+    }
+
+    createRow(player) {
+        const row = this.template.content.firstElementChild.cloneNode(true);
+        row.id = 'player-' + player.id;
+        row.querySelector('.player-name').textContent = player.name;
+        const edit = row.querySelector('.name');
+        edit.setAttribute('aria-label', 'Edit ' + player.name);
+        edit.addEventListener('click', () => this.editPlayer(player));
+        const button = row.querySelector('.small-button');
+        button.addEventListener('click', () => {
+            this.game.substitute(player);
+            saveGame(this.game);
+            this.renderGame();
+            const feedback = player.currentStatus === 'playing' ? 'subbing-in' : 'subbing-out';
+            row.classList.remove('subbing-in', 'subbing-out');
+            row.classList.add(feedback);
+            setTimeout(() => row.classList.remove(feedback), 600);
         });
+        return { player, row, button };
+    }
 
-        this.elements.playersList.innerHTML = `
-            <div class="player header">
-                <div>Command</div>
-                <div>Player / Status <br><small>(touch to edit)</small></div>
-                <div>Timer</div>
-                <div>Total In / Total Out</div>
-            </div>
-        `;
+    renderRoster() {
+        this.rows = this.game.players.map(player => this.createRow(player));
+        this.list.replaceChildren(...this.rows.map(({ row }) => row));
+        this.renderGame();
+    }
 
-        const totalElapsed = this.gameState.elapsedTime;
+    renderGame() {
+        const running = this.game.isRunning;
+        this.clock.textContent = running ? '❚❚' : '►';
+        this.clock.setAttribute('aria-label', running ? 'Pause game' : 'Start game');
+        this.clock.classList.toggle('running', running);
+
+        const elapsed = this.game.elapsedSeconds;
         let playingCount = 0;
-        let benchCount = 0;
-
-        this.gameState.players.forEach((player) => {
-            const isPlaying = player.currentStatus === "playing";
-            
-            const currentIn = isPlaying ? (totalElapsed - player.lastSubbedInTime) : 0;
-            const currentOut = !isPlaying ? (totalElapsed - player.lastSubbedOutTime) : 0;
-
-            const displayTotalIn = player.totalTimeIn + currentIn;
-            const displayTotalOut = player.totalTimeOut + currentOut;
-
-            // Determine colors
-            const totalOutColor = "#f0ad4e";  // orange (pause button color)
-            const totalInColor = "#28a745"; // green (play button color)
-
-            let statusColor, timerColor;
-            if (isPlaying) {
-                // Player IN -> status and timer = green (#28a745)
-                statusColor = "#28a745";
-                timerColor = "#28a745";
-                playingCount++;
-            } else {
-                // Player OUT -> status and timer = orange (#f0ad4e)
-                statusColor = "#f0ad4e";
-                timerColor = "#f0ad4e";
-                benchCount++;
-            }
-
-            const buttonHtml = isPlaying
-                ? `<button class="small-button small-pause-button" onclick="ui.togglePlayerStatus(${player.id})">&#10074;&#10074;</button>`
-                : `<button class="small-button small-play-button" onclick="ui.togglePlayerStatus(${player.id})">&#9658;</button>`;
-
-            // Status text
-            const statusText = isPlaying 
-                ? `<strong>In @</strong> <span style="color: black;">${player.subbedInTime || 'Start'}</span>`
-                : player.currentStatus === "Started Out" 
-                    ? "Started Out" 
-                    : `<strong>Out @</strong> <span style="color: black;">${player.subbedOutTime || 'Start'}</span>`;
-
-            const playerEl = document.createElement("div");
-            playerEl.id = `player-${player.id}`;
-            playerEl.className = `player ${isPlaying ? "playing" : "bench"}`;
-
-            playerEl.innerHTML = `
-                <div>${buttonHtml}</div>
-                <div class="name"><strong style="font-size: 1.2em;">${player.name.charAt(0)}</strong>${player.name.slice(1)}<br><span style="color:${statusColor}; font-size: 0.9em;">${statusText}</span></div>
-                <div class="timer ${!isPlaying ? 'out' : ''}" style="color:${timerColor}; font-size: 1.75em;"><strong>${isPlaying ? this.formatTime(currentIn) : this.formatTime(currentOut)}</strong></div>
-                <div class="total-timer">
-                    <div style="color:${totalInColor}; font-weight: ${isPlaying ? 'bold' : 'normal'}; font-size: 1.2em;">${this.formatTime(displayTotalIn)}</div>
-                    <div style="color:${totalOutColor}; font-weight: ${isPlaying ? 'normal' : 'bold'}; font-size: 1.2em;">${this.formatTime(displayTotalOut)}</div>
-                </div>
-            `;
-
-            const nameDiv = playerEl.querySelector('.name');
-            nameDiv.addEventListener('click', () => this.editPlayerName(player.id));
-
-            this.elements.playersList.appendChild(playerEl);
-        });
-
-        // Update player status counts
-        document.getElementById('playingCount').innerHTML = `<strong>${playingCount}</strong> playing`;
-        document.getElementById('benchCount').innerHTML = `<strong>${benchCount}</strong> on bench`;
+        for (const { player, row, button } of this.rows) {
+            const { playing, since } = playerTimes(player, elapsed);
+            if (playing) playingCount++;
+            row.classList.toggle('playing', playing);
+            row.classList.toggle('bench', !playing);
+            button.textContent = playing ? '❚❚' : '►';
+            button.setAttribute('aria-label', (playing ? 'Sub out ' : 'Sub in ') + player.name);
+            row.querySelector('.status').textContent = player.currentStatus === 'Started Out'
+                ? 'Started Out' : (playing ? 'In @ ' : 'Out @ ') + formatTime(since);
+        }
+        document.querySelector('#playingCount').textContent = playingCount + ' playing';
+        document.querySelector('#benchCount').textContent = (this.rows.length - playingCount) + ' on bench';
+        clearTimeout(this.timer);
+        this.renderTimers();
     }
 
-    togglePlayerStatus(playerId) {
-        const player = this.gameState.players.find((p) => p.id === playerId);
-        if (!player) return;
-        const currentTime = this.gameState.elapsedTime;
-        const playerEl = document.getElementById(`player-${player.id}`);
-
-        if (player.currentStatus === "bench" || player.currentStatus === "Started Out") {
-            const outDuration = currentTime - player.lastSubbedOutTime;
-            if (outDuration > 0) player.totalTimeOut += outDuration;
-            player.currentStatus = "playing";
-            player.lastSubbedInTime = currentTime;
-            player.subbedInTime = this.formatTime(currentTime);
-            player.timeIn = 0;
-            playerEl.classList.add('subbing-in');
-            setTimeout(() => playerEl.classList.remove('subbing-in'), 600);
-        } else {
-            const inDuration = currentTime - player.lastSubbedInTime;
-            if (inDuration > 0) player.totalTimeIn += inDuration;
-            player.currentStatus = "bench";
-            player.lastSubbedOutTime = currentTime;
-            player.subbedOutTime = this.formatTime(currentTime);
-            player.timeOut = 0;
-            playerEl.classList.add('subbing-out');
-            setTimeout(() => playerEl.classList.remove('subbing-out'), 600);
+    renderTimers() {
+        const ms = this.game.elapsedMs();
+        const elapsed = Math.floor(ms / 1000);
+        document.querySelector('#elapsedTime').textContent = formatTime(elapsed);
+        for (const item of this.rows) {
+            const { current, totalIn, totalOut } = playerTimes(item.player, elapsed);
+            item.totalIn = totalIn;
+            item.row.querySelector('.timer').textContent = formatTime(current);
+            item.row.querySelector('.total-in').textContent = formatTime(totalIn);
+            item.row.querySelector('.total-out').textContent = formatTime(totalOut);
         }
 
-        this.gameState.saveState();
-        this.renderPlayers();
+        // Inserting a moved row can blur a focused substitution button.
+        const focused = document.activeElement;
+        this.rows.sort((a, b) => a.totalIn - b.totalIn);
+        this.rows.forEach(({ row }, index) => {
+            const atIndex = this.list.children[index];
+            if (row !== atIndex) this.list.insertBefore(row, atIndex);
+        });
+
+        if (focused !== document.activeElement && this.list.contains(focused)) {
+            focused.focus({ preventScroll: true });
+        }
+
+        if (this.game.isRunning) {
+            this.timer = setTimeout(() => this.renderTimers(), 1000 - ms % 1000);
+        }
     }
 }
 
-document.addEventListener("DOMContentLoaded", () => {
-    const gameState = new GameState();
-    const gameUI = new GameUI(gameState);
-    window.ui = gameUI;
-});
+new GameUI(loadGame());

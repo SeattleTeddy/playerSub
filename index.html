@@ -1,8 +1,8 @@
-<!DOCTYPE html> 
+<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>PlayerSub v59</title>
   <link href="https://fonts.googleapis.com/css2?family=Oxanium&display=swap" rel="stylesheet">
   <style>
@@ -13,15 +13,11 @@
       display: inline-block;
       padding: 8px 16px;
       margin: 4px;
-      background-color: #007bff;
+      background-color: #066ad6;
       color: #fff;
       border: none;
       border-radius: 4px;
       cursor: pointer;
-    }
-    .button:disabled {
-      background-color: #ccc;
-      cursor: not-allowed;
     }
     .player {
       display: flex;
@@ -71,48 +67,66 @@
       top: 50px; /* Adjust based on the height of the controls-container */
       z-index: 999;
     }
-    .player.header div, .player div {
+    .player > * {
       box-sizing: border-box;
       padding: 4px;
     }
 
-    .player.header div:nth-child(1),
-    .player div:nth-child(1) {
-      width: 15%; /* Command column */
+    .player > :nth-child(1) {
+      width: 15%; /* Substitution column */
       align-items: center;
     }
 
-    .player.header div:nth-child(2),
-    .player div:nth-child(2) {
+    .player > :nth-child(2) {
       width: 35%; /* Player/Status column */
     }
 
-    .player.header div:nth-child(3),
-    .player div:nth-child(3) {
+    .player > :nth-child(3) {
       width: 25%; /* Timer column */
       text-align: center;
     }
 
-    .player.header div:nth-child(4),
-    .player div:nth-child(4) {
+    .player > :nth-child(4) {
       width: 25%; /* Total In/Out column */
     }
 
     .name {
       cursor: pointer;
-      padding: 4px;
-      border-radius: 4px;
+      text-align: left;
+      background: none;
+      border: none;
+      font: inherit;
+      overflow-wrap: anywhere;
+    }
+    .player-name {
+      display: block;
+    }
+    .player-name::first-letter {
+      font-size: 1.2em;
+      font-weight: bold;
+    }
+    .status {
+      font-size: 0.9em;
     }
     .timer {
-      text-align: center;
-      /* box-shadow: 2px 2px 2px rgba(0, 0, 0, 0.1) inset; */
+      font-size: 1.75em;
+      font-weight: bold;
     }
-    .timer.out {
-      /* box-shadow: 1px 2px 2px rgba(0, 0, 0, 0.1) ; */
+    .playing .status, .playing .timer, .total-in {
+      color: #187331;
+    }
+    .bench .status, .bench .timer, .total-out {
+      color: #924900;
+    }
+    .playing .total-in, .bench .total-out {
+      font-weight: bold;
     }
     .total-timer {
-      text-align: center;
-     
+      font-family: monospace;
+      font-size: 1.2em;
+    }
+    .total-timer > div {
+      padding: 4px;
     }
     .small-button {
       font-family: 'Arial', sans-serif;
@@ -121,7 +135,7 @@
       display: flex;
       justify-content: center;
       align-items: center;
-      font-size: 1.4em;
+      font-size: 1.2em;
       border: none;
       border-radius: 8px;
       cursor: pointer;
@@ -129,17 +143,15 @@
       padding: 0;
       line-height: 1;
     }
-    .small-play-button {
+    .bench .small-button, #startStopBtn {
       background-color: #28a745;
-      /* box-shadow: 1px 1px 3px 2px #57390e; */
     }
-    .small-pause-button {
+    .playing .small-button, #startStopBtn.running {
       background-color: #f0ad4e;
-      /* box-shadow: 1px 1px 5px 2px #174d24 inset; */
     }
     .controls-container {
       display: flex;
-      justify-content: left;
+      justify-content: flex-start;
       align-items: center;
       margin-bottom: 16px;
       gap: 8px;
@@ -148,40 +160,16 @@
       background: white;
       z-index: 1000;
     }
-    
+
     #startStopBtn {
       width: 40px;
       height: 40px;
       display: flex;
       justify-content: center;
       align-items: center;
-      text-align: center;
-      font-size: 1.5em;
-    }
-    .pause-button {
-      background-color: #28a745;
-    
-    }.play-button {
-      background-color: #f0ad4e;
-    }
-    .total-timer {
-      display: flex;
-      flex-direction: column;
-      align-items: flex-start;
-      justify-content: center;
-      font-family: monospace;
-    }
-    .total-timer div {
-      width: 14ch;
-      display: flex;
-      align-items: center;
-      justify-content: flex-start;
-    }
-    .arc-svg {
-      display: none; /* Hide arc SVGs */
-    }
-    .glyph-container {
-      display: none; /* Hide play/pause glyphs */
+      color: #111;
+      padding: 0;
+      font-size: 1.35em;
     }
     #resetGameBtn {
       background-color: #dc3545;
@@ -193,37 +181,45 @@
     #elapsedTime {
       font-size: 2.5em;
       font-weight: bold;
-      padding-left:5px;
-      padding-right:5px;
+      padding: 0 5px;
       margin-right: 12px;
       margin-left: 12px;
-      /* box-shadow: 1px 2px 2px rgba(0, 0, 0, 0.1); */
     }
     #resetSoundersBtn {
-      background-color: #28a745;
-      color: #fff;
+      background-color: #187331;
     }
     #resetSampleTeamBtn {
       background-color: #ff9800;
-      color: #fff;
+      color: #111;
     }
     #playerStatus {
       display: flex;
       flex-direction: column;
-      align-items: left;
-      justify-content: left;
+      align-items: flex-start;
       font-family: 'Oxanium', sans-serif;
       margin-left: 4px;
     }
     #playingCount {
-      color: #28a745; /* green */
+      color: #187331;
       font-size: 1em;
-      font-weight:bold;
+      font-weight: bold;
     }
     #benchCount {
-      color: #f0ad4e; /* orange */
+      color: #924900;
       font-size: 1em;
-      font-weight:bold;
+      font-weight: bold;
+    }
+    @media (max-width: 400px) {
+      .controls-container {
+        gap: 4px;
+      }
+      #elapsedTime {
+        margin: 0;
+        font-size: 2em;
+      }
+      .timer {
+        font-size: 1.4em;
+      }
     }
   </style>
 </head>
@@ -232,30 +228,45 @@
     <div id="playerStatus">
       <div id="playingCount">0 playing</div>
       <div id="benchCount">0 on bench</div>
-    </div> 
+    </div>
     <div id="elapsedTime">0:00</div>
-    <button id="startStopBtn" class="button play-button">&#9658;</button>
-    <button id="resetGameBtn" class="button">&#8635;</button>
+    <button id="startStopBtn" class="button" aria-label="Start game">&#9658;</button>
+    <button id="resetGameBtn" class="button" aria-label="Reset game">&#8635;</button>
 
   </div>
 
-  <div style="text-align:center; margin-bottom: 0px;">
-    Sorted by total playing time, from least at the top to most the bottom.
+  <div id="storageMessage" role="alert"></div>
+  <div style="text-align:center;">
+    Sorted by total playing time, least to most.
   </div>
 
   <div id="playersList">
     <div class="player header sticky">
-      <div>Command</div>
+      <div>Sub</div>
       <div>Player / Status <br><small>(touch to edit)</small></div>
       <div>Timer</div>
       <div>Total In / Total Out</div>
     </div>
+    <div id="playerRows"></div>
   </div>
-  <div>
-    <button id="addPlayerBtn" class="button">Add Player</button>
-    <input id="playerNameInput" type="text" placeholder="Player Name">
-    
-  </div>
+  <template id="playerRow">
+    <div class="player">
+      <div><button class="small-button"></button></div>
+      <button class="name">
+        <span class="player-name"></span>
+        <span class="status"></span>
+      </button>
+      <div class="timer"></div>
+      <div class="total-timer">
+        <div class="total-in"></div>
+        <div class="total-out"></div>
+      </div>
+    </div>
+  </template>
+  <form id="addPlayerForm">
+    <button id="addPlayerBtn" class="button" type="submit">Add Player</button>
+    <input id="playerNameInput" type="text" placeholder="Player Name" aria-label="Player name">
+  </form>
   <div>
     <button id="resetSampleTeamBtn" class="button">Reset to Sample Team</button><br>
     <button id="resetSoundersBtn" class="button">Reset to Sounders</button><br>
